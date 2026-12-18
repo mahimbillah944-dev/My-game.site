@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Private Game Room</title>
+<style>
+:root{--bg:#14161c;--panel:#1c1f27;--line:#2c313c;--text:#e9e7e1;--dim:#8d93a1;--gold:#e8b04a;--p0:#d9534f;--p1:#f0c94a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 Georgia,'Times New Roman',serif}
+button,input{font:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:6px;padding:8px 12px}
+button:hover{border-color:var(--gold)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+button.primary{background:var(--gold);color:#1a1405;border-color:var(--gold);font-weight:700}
+input{background:#10121a;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:8px 10px}
+#home{min-height:100vh;display:grid;place-content:center;text-align:center;gap:16px;padding:24px}
+#home h1{font-size:2.4rem;margin:0}
+#home p{color:var(--dim);margin:0;max-width:34ch}
+#app{display:grid;grid-template-columns:1fr 340px;min-height:100vh}
+main{padding:20px;display:flex;flex-direction:column;gap:14px;align-items:center}
+aside{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0;height:100vh}
+.bar{display:flex;gap:8px;flex-wrap:wrap;width:100%;max-width:560px}
+.bar input{flex:1;min-width:0}
+#players{width:100%;max-width:560px;color:var(--dim);font-size:.9rem}
+#status{font-size:1.2rem;min-height:1.5em;text-align:center}
+#board{width:min(100%,520px)}
+#board.ttt{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+#board.ttt .cell{aspect-ratio:1;font-size:3rem;font-weight:700}
+#board.c4{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;background:#27408b;padding:8px;border-radius:10px}
+#board.rev{display:grid;grid-template-columns:repeat(8,1fr);gap:2px;background:#0c3a26;padding:4px;border-radius:6px}
+.hole{aspect-ratio:1;border-radius:50%;background:var(--bg);cursor:pointer}
+.sq{aspect-ratio:1;background:#17653f;display:grid;place-items:center;cursor:pointer}
+.disc{width:78%;aspect-ratio:1;border-radius:50%}
+.hole .disc{width:100%}
+.p0{background:var(--p0)}.p1{background:var(--p1)}
+#board.rev .p0{background:#111}#board.rev .p1{background:#f4f4f4}
+.hint{width:22%;aspect-ratio:1;border-radius:50%;background:rgba(255,255,255,.35)}
+#tiles{display:flex;flex-wrap:wrap;gap:6px;padding:8px}
+.tile{position:relative;width:calc(50% - 3px);background:#000;border-radius:6px;overflow:hidden;aspect-ratio:4/3}
+.tile video{width:100%;height:100%;object-fit:cover}
+.tile span{position:absolute;left:6px;bottom:4px;font-size:.75rem;background:rgba(0,0,0,.6);padding:1px 6px;border-radius:4px}
+#callbar{display:flex;gap:6px;padding:8px;border-bottom:1px solid var(--line)}
+#log{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line)}
+#log b{color:var(--gold)}
+#chatform{display:flex;gap:6px;padding:8px;border-top:1px solid var(--line)}
+#chatform input{flex:1;min-width:0}
+@media(max-width:800px){#app{grid-template-columns:1fr}aside{height:auto;max-height:70vh;border-left:0;border-top:1px solid var(--line)}#log{min-height:160px}}
+</style>
+</head>
+<body>
+<section id="home" hidden>
+  <h1>Private Game Room</h1>
+  <p>Make a room, send the link to your friends, play and talk. Nobody else can find it.</p>
+  <a href="/new"><button class="primary">Create a private room</button></a>
+</section>
+
+<div id="app" hidden>
+  <main>
+    <div class="bar">
+      <input id="link" readonly aria-label="Invite link">
+      <button id="copy" class="primary">Copy invite link</button>
+    </div>
+    <div id="players"></div>
+    <div class="bar" id="picker"></div>
+    <div id="status"></div>
+    <div id="board"></div>
+  </main>
+  <aside>
+    <div id="callbar">
+      <button id="joinCall" class="primary">Join call</button>
+      <button id="mic" hidden>Mute</button>
+      <button id="cam" hidden>Camera off</button>
+      <button id="leaveCall" hidden>Leave</button>
+    </div>
+    <div id="tiles"></div>
+    <div id="log" aria-live="polite"></div>
+    <form id="chatform"><input id="msg" placeholder="Message" autocomplete="off" maxlength="500"><button>Send</button></form>
+  </aside>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const mt = location.pathname.match(/^\/r\/([\w-]+)$/);
+if (!mt) $('#home').hidden = false; else start(mt[1]);
+
+function start(roomId) {
+  $('#app').hidden = false;
+  $('#link').value = location.href;
+  let name = '';
+  try { name = localStorage.getItem('name') || ''; } catch {}
+  if (!name) name = prompt('Your name?') || 'Guest';
+  name = name.slice(0, 20);
+  try { localStorage.setItem('name', name); } catch {}
+
+  let me = null, players = [], game = null, local = null;
+  const pcs = {};
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?room=' + roomId);
+  const send = m => ws.readyState === 1 && ws.send(JSON.stringify(m));
+  ws.onopen = () => send({ t: 'hello', name });
+  ws.onclose = e => { $('#status').textContent = e.code === 4404 ? 'This room no longer exists.' : e.code === 4403 ? 'Room is full.' : 'Disconnected. Reload to rejoin.'; };
+
+  let q = Promise.resolve();
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'welcome') { me = m.you; $('#picker').replaceChildren(...m.games.map(g => btn('Play ' + g.name, () => send({ t: 'start', game: g.key })))); }
+    else if (m.t === 'roster') { players = m.players; renderPlayers(); syncCalls(); renderGame(); }
+    else if (m.t === 'game') { game = m.g; renderGame(); }
+    else if (m.t === 'chat') addLog(m.from, m.text);
+    else if (m.t === 'error') flash(m.msg);
+    else if (m.t === 'signal') q = q.then(() => onSignal(m.from, m.data));
+    else if (m.t === 'call-peers') m.peers.forEach(offerTo);
+  };
+
+  function btn(t, f) { const b = document.createElement('button'); b.textContent = t; b.onclick = f; return b; }
+  function addLog(who, text) {
+    const d = document.createElement('div'), b = document.createElement('b');
+    b.textContent = who + ': '; d.append(b, document.createTextNode(text));
+    $('#log').append(d); $('#log').scrollTop = 1e9;
+  }
+  function flash(t) { $('#status').textContent = t; setTimeout(renderGame, 1500); }
+  const pname = id => (players.find(p => p.id === id) || {}).name || 'Player';
+
+  $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(location.href); } catch { $('#link').select(); } $('#copy').textContent = 'Copied'; setTimeout(() => $('#copy').textContent = 'Copy invite link', 1500); };
+  $('#chatform').onsubmit = e => { e.preventDefault(); const v = $('#msg').value.trim(); if (v) send({ t: 'chat', text: v }); $('#msg').value = ''; };
+
+  function renderPlayers() {
+    $('#players').textContent = 'In the room: ' + players.map(p => p.name + (p.id === me ? ' (you)' : '') + (p.inCall ? ' 📞' : '')).join(', ');
+  }
+
+  /* ---------- Games ---------- */
+  const COLORS = { ttt: ['X', 'O'], c4: ['Red', 'Yellow'], rev: ['Black', 'White'] };
+  function renderGame() {
+    const box = $('#board'); box.replaceChildren(); box.className = '';
+    if (!game) { $('#status').textContent = players.length < 2 ? 'Waiting for a friend to join. Share the invite link.' : 'Pick a game to start.'; return; }
+    const s = game.state, seat = game.seats.indexOf(me), mv = x => () => send({ t: 'move', ...x });
+    let st;
+    if (s.winner === 'draw') st = 'Draw';
+    else if (s.winner !== null) st = game.names[s.winner] + ' wins' + (s.note ? ' (' + s.note + ')' : '');
+    else st = s.turn === seat ? 'Your turn' : game.names[s.turn] + "'s turn";
+    const you = seat < 0 ? 'Spectating' : 'You: ' + COLORS[game.key][seat];
+    $('#status').textContent = game.title + '. ' + st + '. ' + you;
+    box.className = game.key;
+    if (game.key === 'ttt') s.board.forEach((v, i) => { const b = btn(v === null ? '' : 'XO'[v], mv({ i })); b.className = 'cell'; box.append(b); });
+    if (game.key === 'c4') for (let r = 0; r < 6; r++) for (let c = 0; c < 7; c++) {
+      const h = document.createElement('div'); h.className = 'hole'; h.onclick = mv({ c });
+      const v = s.board[r][c]; if (v !== null) { const d = document.createElement('div'); d.className = 'disc p' + v; h.append(d); }
+      box.append(h);
+    }
+    if (game.key === 'rev') for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+      const q = document.createElement('div'); q.className = 'sq'; q.onclick = mv({ r, c });
+      const v = s.board[r][c], d = document.createElement('div');
+      if (v !== null) { d.className = 'disc p' + v; q.append(d); }
+      else if (s.turn === seat && s.winner === null && s.legal.includes(r * 8 + c)) { d.className = 'hint'; q.append(d); }
+      box.append(q);
+    }
+  }
+
+  /* ---------- Calls (WebRTC mesh, signaling through the server) ---------- */
+  const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  function tile(id, stream, label, muted) {
+    let t = document.getElementById('t-' + id);
+    if (!t) { t = document.createElement('div'); t.className = 'tile'; t.id = 't-' + id; t.innerHTML = '<video autoplay playsinline></video><span></span>'; $('#tiles').append(t); }
+    const v = t.querySelector('video'); v.srcObject = stream; v.muted = !!muted; t.querySelector('span').textContent = label;
+  }
+  function dropPeer(id) { if (pcs[id]) { pcs[id].close(); delete pcs[id]; } const t = document.getElementById('t-' + id); if (t) t.remove(); }
+  function mkPeer(id) {
+    const pc = new RTCPeerConnection(ICE); pcs[id] = pc;
+    local.getTracks().forEach(t => pc.addTrack(t, local));
+    pc.onicecandidate = e => e.candidate && send({ t: 'signal', to: id, data: { ice: e.candidate } });
+    pc.ontrack = e => tile(id, e.streams[0], pname(id));
+    return pc;
+  }
+  async function offerTo(id) {
+    if (!local) return; dropPeer(id);
+    const pc = mkPeer(id); await pc.setLocalDescription(await pc.createOffer());
+    send({ t: 'signal', to: id, data: { sdp: pc.localDescription } });
+  }
+  async function onSignal(from, d) {
+    if (!local) return;
+    if (d.sdp) {
+      if (d.sdp.type === 'offer') {
+        dropPeer(from); const pc = mkPeer(from);
+        await pc.setRemoteDescription(d.sdp); await pc.setLocalDescription(await pc.createAnswer());
+        send({ t: 'signal', to: from, data: { sdp: pc.localDescription } });
+      } else if (pcs[from]) await pcs[from].setRemoteDescription(d.sdp);
+    } else if (d.ice && pcs[from]) { try { await pcs[from].addIceCandidate(d.ice); } catch {} }
+  }
+  function syncCalls() {
+    Object.keys(pcs).forEach(id => { const p = players.find(x => x.id === id); if (!p || !p.inCall) dropPeer(id); });
+  }
+  $('#joinCall').onclick = async () => {
+    try { local = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); }
+    catch { try { local = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return flash('Camera or microphone blocked. Allow access in your browser and try again.'); } }
+    tile('me', local, 'You', true);
+    ['joinCall'].forEach(i => $('#' + i).hidden = true);
+    ['mic', 'cam', 'leaveCall'].forEach(i => $('#' + i).hidden = false);
+    send({ t: 'call-join' });
+  };
+  $('#mic').onclick = () => { const t = local.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; $('#mic').textContent = t.enabled ? 'Mute' : 'Unmute'; } };
+  $('#cam').onclick = () => { const t = local.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; $('#cam').textContent = t.enabled ? 'Camera off' : 'Camera on'; } };
+  $('#leaveCall').onclick = () => {
+    send({ t: 'call-leave' }); Object.keys(pcs).forEach(dropPeer);
+    local.getTracks().forEach(t => t.stop()); local = null; dropPeer('me');
+    $('#joinCall').hidden = false; ['mic', 'cam', 'leaveCall'].forEach(i => $('#' + i).hidden = true);
+  };
+}
+</script>
+</body>
+</html>
